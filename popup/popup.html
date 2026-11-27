@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hotstar Speed+</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="card">
+    <header class="header">
+      <div>
+        <h1 class="title">Hotstar Speed</h1>
+        <p class="subtitle">hotstar.com &amp; jiohotstar.com</p>
+      </div>
+      <span id="current-badge" class="badge">1x</span>
+    </header>
+
+    <section class="presets" id="presets" role="group" aria-label="Playback speed presets"></section>
+
+    <footer class="shortcuts">
+      <div class="shortcut-row">
+        <span class="shortcut-label">Slower / Faster</span>
+        <span class="keys"><kbd>[</kbd> <kbd>]</kbd></span>
+      </div>
+      <div class="shortcut-row">
+        <span class="shortcut-label">Toggle 1x / Saved</span>
+        <span class="keys"><kbd>\</kbd></span>
+      </div>
+    </footer>
+
+    <p id="status-msg" class="status" role="status" aria-live="polite"></p>
+  </main>
+
+  <script src="../src/speed-core.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
