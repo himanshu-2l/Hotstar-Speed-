@@ -58,6 +58,12 @@ test('toggleResetSpeed toggles between 1x and last non-1x speed', () => {
   assert.deepEqual(core.toggleResetSpeed(1, 1), { next: 1.5, lastNonDefault: 1.5 });
 });
 
+test('resolveEffectiveSpeed returns 1x when disabled and sanitized speed when enabled', () => {
+  assert.equal(core.resolveEffectiveSpeed(false, 1.7), 1);
+  assert.equal(core.resolveEffectiveSpeed(true, 1.7), 1.7);
+  assert.equal(core.resolveEffectiveSpeed(undefined, 1.5), 1.5);
+});
+
 test('isEditableTarget blocks shortcuts inside form inputs and contenteditable', () => {
   assert.equal(core.isEditableTarget({ tagName: 'INPUT' }), true);
   assert.equal(core.isEditableTarget({ tagName: 'textarea' }), true);

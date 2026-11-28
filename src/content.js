@@ -17,11 +17,13 @@
     DEFAULT_SPEED,
     STORAGE_KEY,
     LAST_SPEED_KEY,
+    ENABLED_KEY,
     EPSILON,
     sanitizeSpeed,
     formatSpeed,
     stepSpeed,
     toggleResetSpeed,
+    resolveEffectiveSpeed,
     isEditableTarget,
     applySpeedToVideo,
     findAllVideos,
@@ -30,6 +32,8 @@
 
   const state = {
     speed: DEFAULT_SPEED,
+    desiredSpeed: DEFAULT_SPEED,
+    enabled: true,
     lastNonDefaultSpeed: 1.5,
     menuOpen: false,
     hovered: false,
@@ -119,40 +123,40 @@
       align-items: center;
       gap: 4px;
       padding: 4px;
-      border-radius: 999px;
-      background: rgba(15, 16, 20, 0.84);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
+      border-radius: 8px;
+      background: rgba(11, 11, 13, 0.92);
       border: 1px solid rgba(255, 255, 255, 0.14);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
     }
     .hs-trigger {
       appearance: none;
       border: none;
       background: transparent;
-      color: #f4f6fb;
+      color: #f3f3ef;
       font-size: 12px;
-      font-weight: 700;
-      letter-spacing: 0.02em;
-      padding: 5px 10px;
-      border-radius: 999px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.01em;
+      padding: 5px 9px;
+      border-radius: 6px;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      gap: 6px;
       transition: background 120ms ease, color 120ms ease;
     }
     .hs-trigger:hover {
-      background: rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.10);
     }
     .hs-trigger.boosted {
-      color: #38bdf8;
+      color: #e5a00d;
     }
     .hs-presets {
       display: none;
       align-items: center;
       gap: 3px;
-      padding-right: 2px;
+      padding-right: 4px;
+      border-right: 1px solid rgba(255, 255, 255, 0.10);
     }
     .hs-bar.open .hs-presets {
       display: inline-flex;
@@ -161,39 +165,41 @@
       appearance: none;
       border: none;
       background: transparent;
-      color: #cbd5e1;
+      color: #a1a1aa;
       font-size: 12px;
-      font-weight: 600;
-      padding: 5px 9px;
-      border-radius: 999px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      padding: 5px 8px;
+      border-radius: 5px;
       cursor: pointer;
       transition: background 120ms ease, color 120ms ease, transform 80ms ease;
     }
     .hs-btn:hover {
-      background: rgba(255, 255, 255, 0.14);
-      color: #ffffff;
+      background: rgba(255, 255, 255, 0.11);
+      color: #f3f3ef;
     }
     .hs-btn:active {
-      transform: scale(0.96);
+      transform: scale(0.97);
     }
     .hs-btn.active {
-      background: linear-gradient(135deg, #0ea5e9, #2563eb);
-      color: #ffffff;
-      box-shadow: 0 2px 8px rgba(14, 165, 233, 0.4);
+      background: #f3f3ef;
+      color: #0b0b0d;
+      font-weight: 600;
     }
     .hs-toast {
       opacity: 0;
       transform: translateY(-4px);
-      transition: opacity 160ms ease, transform 160ms ease;
-      background: rgba(15, 16, 20, 0.88);
-      color: #38bdf8;
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      border-radius: 8px;
+      transition: opacity 140ms ease, transform 140ms ease;
+      background: rgba(11, 11, 13, 0.94);
+      color: #f3f3ef;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 6px;
       padding: 4px 10px;
       font-size: 12px;
-      font-weight: 700;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
       pointer-events: none;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
     }
     .hs-toast.show {
       opacity: 1;
@@ -461,31 +467,36 @@
   }
 
   function setSpeed(nextSpeed, options = {}) {
-    const { persist = true, showToast = false } = options;
-    const clean = sanitizeSpeed(nextSpeed);
+    const { persist = true, showToast = false, enabled = state.enabled } = options;
+    const desired = sanitizeSpeed(nextSpeed);
+    state.enabled = enabled !== false;
+    state.desiredSpeed = desired;
 
-    if (Math.abs(clean - DEFAULT_SPEED) > EPSILON) {
-      state.lastNonDefaultSpeed = clean;
+    if (Math.abs(desired - DEFAULT_SPEED) > EPSILON) {
+      state.lastNonDefaultSpeed = desired;
     }
-    state.speed = clean;
+
+    const effective = resolveEffectiveSpeed(state.enabled, desired);
+    state.speed = effective;
 
     const videos = findAllVideos(document);
     for (const video of videos) {
-      applySpeedToVideo(video, clean);
+      applySpeedToVideo(video, effective);
     }
-    syncMainWorldHook(clean);
+    syncMainWorldHook(effective);
 
     renderOverlay();
 
     if (persist) {
       storageSet({
-        [STORAGE_KEY]: clean,
-        [LAST_SPEED_KEY]: state.lastNonDefaultSpeed
+        [STORAGE_KEY]: desired,
+        [LAST_SPEED_KEY]: state.lastNonDefaultSpeed,
+        [ENABLED_KEY]: state.enabled
       });
     }
 
     if (showToast && state.activeVideo) {
-      flashToast(clean);
+      flashToast(effective);
     }
   }
 
@@ -580,7 +591,11 @@
     if (chrome?.runtime?.onMessage) {
       chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (msg && msg.type === 'HS_SET_SPEED') {
-          setSpeed(msg.speed, { persist: false, showToast: true });
+          setSpeed(msg.speed, {
+            persist: false,
+            showToast: true,
+            enabled: msg.enabled !== undefined ? msg.enabled : state.enabled
+          });
           sendResponse?.({ ok: true, speed: state.speed });
         }
       });
@@ -599,10 +614,18 @@
         if (changes[LAST_SPEED_KEY]) {
           state.lastNonDefaultSpeed = sanitizeSpeed(changes[LAST_SPEED_KEY].newValue);
         }
+        if (changes[ENABLED_KEY]) {
+          state.enabled = changes[ENABLED_KEY].newValue !== false;
+        }
         if (changes[STORAGE_KEY]) {
-          const updated = sanitizeSpeed(changes[STORAGE_KEY].newValue);
-          if (Math.abs(updated - state.speed) > EPSILON) {
-            setSpeed(updated, { persist: false, showToast: true });
+          state.desiredSpeed = sanitizeSpeed(changes[STORAGE_KEY].newValue);
+        }
+        if (changes[STORAGE_KEY] || changes[ENABLED_KEY]) {
+          const nextEffective = resolveEffectiveSpeed(state.enabled, state.desiredSpeed);
+          if (Math.abs(nextEffective - state.speed) > EPSILON) {
+            setSpeed(state.desiredSpeed, { persist: false, showToast: true, enabled: state.enabled });
+          } else {
+            renderOverlay();
           }
         }
       });
@@ -613,12 +636,13 @@
 
   // --- Initial Boot ---
   renderOverlay();
-  storageGet([STORAGE_KEY, LAST_SPEED_KEY], (res) => {
+  storageGet([STORAGE_KEY, LAST_SPEED_KEY, ENABLED_KEY], (res) => {
     if (res[LAST_SPEED_KEY] !== undefined) {
       state.lastNonDefaultSpeed = sanitizeSpeed(res[LAST_SPEED_KEY]);
     }
+    const enabled = res[ENABLED_KEY] !== false;
     const initialSpeed = sanitizeSpeed(res[STORAGE_KEY]);
-    setSpeed(initialSpeed, { persist: false, showToast: false });
+    setSpeed(initialSpeed, { persist: false, showToast: false, enabled });
     syncVideos();
   });
 })();

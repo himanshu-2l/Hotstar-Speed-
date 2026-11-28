@@ -13,6 +13,7 @@
   const MAX_SPEED = 4.0;
   const STORAGE_KEY = 'playbackSpeed';
   const LAST_SPEED_KEY = 'lastNonDefaultSpeed';
+  const ENABLED_KEY = 'speedEnabled';
   const EPSILON = 0.001;
 
   /**
@@ -164,6 +165,16 @@
     return rect.width >= 300 && rect.height >= 160;
   }
 
+  /**
+   * Return the effective playback rate given the extension enabled toggle.
+   */
+  function resolveEffectiveSpeed(enabled, targetSpeed) {
+    if (enabled === false) {
+      return DEFAULT_SPEED;
+    }
+    return sanitizeSpeed(targetSpeed);
+  }
+
   return {
     SPEED_PRESETS,
     DEFAULT_SPEED,
@@ -171,11 +182,13 @@
     MAX_SPEED,
     STORAGE_KEY,
     LAST_SPEED_KEY,
+    ENABLED_KEY,
     EPSILON,
     sanitizeSpeed,
     formatSpeed,
     stepSpeed,
     toggleResetSpeed,
+    resolveEffectiveSpeed,
     isEditableTarget,
     applySpeedToVideo,
     findAllVideos,

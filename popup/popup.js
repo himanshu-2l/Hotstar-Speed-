@@ -11,15 +11,23 @@
     DEFAULT_SPEED,
     STORAGE_KEY,
     LAST_SPEED_KEY,
+    ENABLED_KEY,
     EPSILON,
     sanitizeSpeed,
-    formatSpeed
+    formatSpeed,
+    resolveEffectiveSpeed
   } = core;
 
   const presetsContainer = document.getElementById('presets');
   const currentBadge = document.getElementById('current-badge');
+  const statusDot = document.getElementById('status-dot');
+  const powerToggle = document.getElementById('power-toggle');
+  const quickToggle = document.getElementById('quick-toggle');
   const statusMsg = document.getElementById('status-msg');
   const buttons = new Map();
+
+  let savedSpeed = DEFAULT_SPEED;
+  let isEnabled = true;
 
   function isHotstarUrl(url) {
     if (!url || typeof url !== 'string') {
@@ -38,13 +46,20 @@
     }
   }
 
-  function render(speed) {
-    const currentSpeed = sanitizeSpeed(speed);
-    currentBadge.textContent = formatSpeed(currentSpeed);
-    currentBadge.classList.toggle('boosted', Math.abs(currentSpeed - DEFAULT_SPEED) > EPSILON);
+  function render() {
+    const effective = resolveEffectiveSpeed(isEnabled, savedSpeed);
+    currentBadge.textContent = isEnabled ? formatSpeed(effective) : 'Off (1x)';
+    currentBadge.classList.toggle('paused', !isEnabled);
+    statusDot.classList.toggle('boosted', isEnabled && Math.abs(effective - DEFAULT_SPEED) > EPSILON);
+
+    powerToggle.setAttribute('aria-checked', String(isEnabled));
+    presetsContainer.classList.toggle('disabled', !isEnabled);
+
+    const isTwoX = isEnabled && Math.abs(effective - 2) <= EPSILON;
+    quickToggle.textContent = isTwoX ? 'Back to 1x' : '1x ↔ 2x';
 
     for (const [preset, btn] of buttons.entries()) {
-      const isActive = Math.abs(currentSpeed - preset) <= EPSILON;
+      const isActive = isEnabled && Math.abs(savedSpeed - preset) <= EPSILON;
       btn.classList.toggle('active', isActive);
       btn.setAttribute('aria-pressed', String(isActive));
     }
@@ -104,10 +119,11 @@
     }
   }
 
-  function pushToActiveTab(speed) {
+  function pushToActiveTab(desiredSpeed, enabled) {
     if (!chrome?.tabs?.query) {
       return;
     }
+    const effective = resolveEffectiveSpeed(enabled, desiredSpeed);
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (chrome.runtime?.lastError || !tabs || !tabs[0]) {
         return;
@@ -123,15 +139,14 @@
             target: { tabId: tab.id, allFrames: true },
             world: 'MAIN',
             func: applySpeedInPageMainWorld,
-            args: [speed]
+            args: [effective]
           },
           () => void chrome.runtime?.lastError
         );
       }
 
-      chrome.tabs.sendMessage(tab.id, { type: 'HS_SET_SPEED', speed }, () => {
+      chrome.tabs.sendMessage(tab.id, { type: 'HS_SET_SPEED', speed: desiredSpeed, enabled }, () => {
         if (chrome.runtime?.lastError && chrome.scripting?.executeScript) {
-          // Tab was open before extension install/reload — inject scripts on the fly
           chrome.scripting.executeScript(
             {
               target: { tabId: tab.id, allFrames: true },
@@ -154,14 +169,19 @@
     });
   }
 
-  function saveSpeed(speed) {
-    const clean = sanitizeSpeed(speed);
-    const payload = { [STORAGE_KEY]: clean };
-    if (Math.abs(clean - DEFAULT_SPEED) > EPSILON) {
-      payload[LAST_SPEED_KEY] = clean;
+  function persistState(nextSpeed, nextEnabled) {
+    savedSpeed = sanitizeSpeed(nextSpeed);
+    isEnabled = nextEnabled !== false;
+
+    const payload = {
+      [STORAGE_KEY]: savedSpeed,
+      [ENABLED_KEY]: isEnabled
+    };
+    if (Math.abs(savedSpeed - DEFAULT_SPEED) > EPSILON) {
+      payload[LAST_SPEED_KEY] = savedSpeed;
     }
 
-    render(clean);
+    render();
     statusMsg.textContent = '';
 
     try {
@@ -175,7 +195,7 @@
       console.warn('[HotstarSpeed] popup storage.set failed:', err);
     }
 
-    pushToActiveTab(clean);
+    pushToActiveTab(savedSpeed, isEnabled);
   }
 
   for (const preset of SPEED_PRESETS) {
@@ -184,26 +204,45 @@
     btn.className = 'preset-btn';
     btn.textContent = formatSpeed(preset);
     btn.dataset.speed = String(preset);
-    btn.addEventListener('click', () => saveSpeed(preset));
+    btn.addEventListener('click', () => persistState(preset, true));
     presetsContainer.appendChild(btn);
     buttons.set(preset, btn);
   }
 
-  render(DEFAULT_SPEED);
+  powerToggle.addEventListener('click', () => {
+    persistState(savedSpeed, !isEnabled);
+  });
+
+  quickToggle.addEventListener('click', () => {
+    const effective = resolveEffectiveSpeed(isEnabled, savedSpeed);
+    const next = Math.abs(effective - 2) <= EPSILON ? 1 : 2;
+    persistState(next, true);
+  });
+
+  render();
 
   try {
-    chrome.storage.local.get([STORAGE_KEY], (res) => {
+    chrome.storage.local.get([STORAGE_KEY, ENABLED_KEY], (res) => {
       if (chrome.runtime?.lastError) {
         statusMsg.textContent = `Could not load saved speed: ${chrome.runtime.lastError.message}`;
         return;
       }
-      render(sanitizeSpeed(res?.[STORAGE_KEY]));
+      savedSpeed = sanitizeSpeed(res?.[STORAGE_KEY]);
+      isEnabled = res?.[ENABLED_KEY] !== false;
+      render();
     });
 
     chrome.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName === 'local' && changes[STORAGE_KEY]) {
-        render(sanitizeSpeed(changes[STORAGE_KEY].newValue));
+      if (areaName !== 'local') {
+        return;
       }
+      if (changes[STORAGE_KEY]) {
+        savedSpeed = sanitizeSpeed(changes[STORAGE_KEY].newValue);
+      }
+      if (changes[ENABLED_KEY]) {
+        isEnabled = changes[ENABLED_KEY].newValue !== false;
+      }
+      render();
     });
   } catch (err) {
     statusMsg.textContent = 'Storage unavailable.';
