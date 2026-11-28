@@ -14,6 +14,7 @@
   const STORAGE_KEY = 'playbackSpeed';
   const LAST_SPEED_KEY = 'lastNonDefaultSpeed';
   const ENABLED_KEY = 'speedEnabled';
+  const SHOW_SPEEDS_KEY = 'showSpeeds';
   const EPSILON = 0.001;
 
   /**
@@ -175,6 +176,82 @@
     return sanitizeSpeed(targetSpeed);
   }
 
+  /**
+   * Extract a stable show key (e.g. "show:bigg-boss") from a Hotstar/JioHotstar URL,
+   * or "global" for non-show pages/movies/invalid URLs.
+   */
+  function extractShowKey(url) {
+    if (!url || typeof url !== 'string') {
+      return 'global';
+    }
+    try {
+      const pathname = new URL(url).pathname;
+      const match = pathname.match(/\/shows\/([^/?#]+)/i);
+      if (match && match[1]) {
+        return `show:${match[1].toLowerCase()}`;
+      }
+      return 'global';
+    } catch (_err) {
+      return 'global';
+    }
+  }
+
+  /**
+   * Compute clamped target currentTime for a relative seek delta (seconds).
+   * Returns null if duration is not finite (e.g. live stream) or inputs invalid.
+   */
+  function computeSeekTime(currentTime, duration, deltaSeconds) {
+    if (
+      typeof currentTime !== 'number' ||
+      typeof duration !== 'number' ||
+      typeof deltaSeconds !== 'number' ||
+      !Number.isFinite(currentTime) ||
+      !Number.isFinite(duration) ||
+      !Number.isFinite(deltaSeconds) ||
+      duration <= 0
+    ) {
+      return null;
+    }
+    return Math.min(duration, Math.max(0, currentTime + deltaSeconds));
+  }
+
+  /**
+   * Format remaining time at both 1x and current speed (e.g. "42m left -> 25m at 1.7x").
+   * Returns "" when duration/currentTime are unavailable or video has ended.
+   */
+  function formatTimeRemaining(currentTime, duration, speed) {
+    if (
+      typeof currentTime !== 'number' ||
+      typeof duration !== 'number' ||
+      !Number.isFinite(currentTime) ||
+      !Number.isFinite(duration) ||
+      duration <= 0
+    ) {
+      return '';
+    }
+    const rawLeft = Math.max(0, duration - currentTime);
+    if (rawLeft < 1) {
+      return '';
+    }
+    const cleanSpeed = sanitizeSpeed(speed);
+    const adjustedLeft = rawLeft / cleanSpeed;
+
+    function fmtSec(sec) {
+      const totalMin = Math.round(sec / 60);
+      if (totalMin < 1) {
+        return `${Math.max(1, Math.round(sec))}s`;
+      }
+      const hrs = Math.floor(totalMin / 60);
+      const mins = totalMin % 60;
+      return hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+    }
+
+    if (Math.abs(cleanSpeed - DEFAULT_SPEED) <= EPSILON) {
+      return `${fmtSec(rawLeft)} left`;
+    }
+    return `${fmtSec(rawLeft)} left → ${fmtSec(adjustedLeft)} at ${formatSpeed(cleanSpeed)}`;
+  }
+
   return {
     SPEED_PRESETS,
     DEFAULT_SPEED,
@@ -183,12 +260,16 @@
     STORAGE_KEY,
     LAST_SPEED_KEY,
     ENABLED_KEY,
+    SHOW_SPEEDS_KEY,
     EPSILON,
     sanitizeSpeed,
     formatSpeed,
     stepSpeed,
     toggleResetSpeed,
     resolveEffectiveSpeed,
+    extractShowKey,
+    computeSeekTime,
+    formatTimeRemaining,
     isEditableTarget,
     applySpeedToVideo,
     findAllVideos,

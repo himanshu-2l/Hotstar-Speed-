@@ -18,12 +18,15 @@
     STORAGE_KEY,
     LAST_SPEED_KEY,
     ENABLED_KEY,
+    SHOW_SPEEDS_KEY,
     EPSILON,
     sanitizeSpeed,
     formatSpeed,
     stepSpeed,
     toggleResetSpeed,
     resolveEffectiveSpeed,
+    extractShowKey,
+    computeSeekTime,
     isEditableTarget,
     applySpeedToVideo,
     findAllVideos,
@@ -33,8 +36,12 @@
   const state = {
     speed: DEFAULT_SPEED,
     desiredSpeed: DEFAULT_SPEED,
+    globalSpeed: DEFAULT_SPEED,
     enabled: true,
     lastNonDefaultSpeed: 1.5,
+    showKey: extractShowKey(location.href),
+    showSpeeds: {},
+    lastHref: location.href,
     menuOpen: false,
     hovered: false,
     activeVideo: null
@@ -317,8 +324,9 @@
     }, 2600);
   }
 
-  function flashToast(speed) {
-    toastEl.textContent = `Speed: ${formatSpeed(speed)}`;
+  function flashToast(speedOrText) {
+    toastEl.textContent =
+      typeof speedOrText === 'number' ? `Speed: ${formatSpeed(speedOrText)}` : String(speedOrText);
     toastEl.classList.add('show');
     showOverlay();
     if (toastTimer) {
@@ -430,8 +438,25 @@
     return best;
   }
 
+  function checkShowRouteChange() {
+    if (location.href === state.lastHref) {
+      return;
+    }
+    state.lastHref = location.href;
+    const nextKey = extractShowKey(location.href);
+    if (nextKey !== state.showKey) {
+      state.showKey = nextKey;
+      const showTarget =
+        nextKey !== 'global' && state.showSpeeds[nextKey] !== undefined
+          ? state.showSpeeds[nextKey]
+          : state.globalSpeed;
+      setSpeed(showTarget, { persist: false, showToast: false, enabled: state.enabled });
+    }
+  }
+
   function syncVideos() {
     syncRaf = null;
+    checkShowRouteChange();
     const videos = findAllVideos(document);
     for (const video of videos) {
       bindVideo(video);
@@ -488,16 +513,70 @@
     renderOverlay();
 
     if (persist) {
+      if (state.showKey !== 'global') {
+        state.showSpeeds = { ...state.showSpeeds, [state.showKey]: desired };
+        const keys = Object.keys(state.showSpeeds);
+        if (keys.length > 50) {
+          delete state.showSpeeds[keys[0]];
+        }
+      } else {
+        state.globalSpeed = desired;
+      }
+
       storageSet({
         [STORAGE_KEY]: desired,
         [LAST_SPEED_KEY]: state.lastNonDefaultSpeed,
-        [ENABLED_KEY]: state.enabled
+        [ENABLED_KEY]: state.enabled,
+        [SHOW_SPEEDS_KEY]: state.showSpeeds
       });
     }
 
     if (showToast && state.activeVideo) {
       flashToast(effective);
     }
+  }
+
+  async function togglePictureInPicture() {
+    const video = state.activeVideo;
+    if (!video) {
+      return { ok: false, reason: 'no-video' };
+    }
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        flashToast('PiP Off');
+        return { ok: true, inPiP: false };
+      }
+      if ('disablePictureInPicture' in video) {
+        video.disablePictureInPicture = false;
+      }
+      if (typeof video.removeAttribute === 'function') {
+        video.removeAttribute('disablepictureinpicture');
+      }
+      if (typeof video.requestPictureInPicture !== 'function') {
+        flashToast('PiP unsupported');
+        return { ok: false, reason: 'unsupported' };
+      }
+      await video.requestPictureInPicture();
+      flashToast('PiP On');
+      return { ok: true, inPiP: true };
+    } catch (_err) {
+      flashToast('PiP blocked by stream');
+      return { ok: false, reason: 'blocked' };
+    }
+  }
+
+  function seekBy(deltaSeconds) {
+    const video = state.activeVideo;
+    if (!video) {
+      return;
+    }
+    const target = computeSeekTime(video.currentTime, video.duration, deltaSeconds);
+    if (target === null) {
+      return;
+    }
+    video.currentTime = target;
+    flashToast(deltaSeconds > 0 ? `+${deltaSeconds}s` : `${deltaSeconds}s`);
   }
 
   // --- Global Listeners ---
@@ -533,19 +612,33 @@
     if (e.key === ']') {
       e.preventDefault();
       e.stopPropagation();
-      setSpeed(stepSpeed(state.speed, +1), { persist: true, showToast: true });
+      setSpeed(stepSpeed(state.speed, +1), { persist: true, showToast: true, enabled: true });
     } else if (e.key === '[') {
       e.preventDefault();
       e.stopPropagation();
-      setSpeed(stepSpeed(state.speed, -1), { persist: true, showToast: true });
+      setSpeed(stepSpeed(state.speed, -1), { persist: true, showToast: true, enabled: true });
     } else if (e.key === '\\') {
       e.preventDefault();
       e.stopPropagation();
       const { next, lastNonDefault } = toggleResetSpeed(state.speed, state.lastNonDefaultSpeed);
       state.lastNonDefaultSpeed = lastNonDefault;
-      setSpeed(next, { persist: true, showToast: true });
+      setSpeed(next, { persist: true, showToast: true, enabled: true });
+    } else if ((e.key === 'p' || e.key === 'P') && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      togglePictureInPicture();
+    } else if (e.shiftKey && e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopPropagation();
+      seekBy(30);
+    } else if (e.shiftKey && e.key === 'ArrowLeft') {
+      e.preventDefault();
+      e.stopPropagation();
+      seekBy(-5);
     }
   }, true);
+
+  window.addEventListener('popstate', scheduleSync);
 
   for (const fsEvent of ['fullscreenchange', 'webkitfullscreenchange']) {
     document.addEventListener(fsEvent, () => {
@@ -590,13 +683,29 @@
   try {
     if (chrome?.runtime?.onMessage) {
       chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-        if (msg && msg.type === 'HS_SET_SPEED') {
+        if (!msg) {
+          return;
+        }
+        if (msg.type === 'HS_SET_SPEED') {
           setSpeed(msg.speed, {
             persist: false,
             showToast: true,
             enabled: msg.enabled !== undefined ? msg.enabled : state.enabled
           });
           sendResponse?.({ ok: true, speed: state.speed });
+        } else if (msg.type === 'HS_TOGGLE_PIP') {
+          togglePictureInPicture().then((result) => sendResponse?.(result));
+          return true;
+        } else if (msg.type === 'HS_GET_STATUS') {
+          const v = state.activeVideo;
+          sendResponse?.({
+            ok: Boolean(v),
+            currentTime: v ? v.currentTime : 0,
+            duration: v ? v.duration : 0,
+            speed: state.speed,
+            showKey: state.showKey,
+            inPiP: Boolean(document.pictureInPictureElement)
+          });
         }
       });
     }
@@ -614,11 +723,17 @@
         if (changes[LAST_SPEED_KEY]) {
           state.lastNonDefaultSpeed = sanitizeSpeed(changes[LAST_SPEED_KEY].newValue);
         }
+        if (changes[SHOW_SPEEDS_KEY] && changes[SHOW_SPEEDS_KEY].newValue) {
+          state.showSpeeds = changes[SHOW_SPEEDS_KEY].newValue;
+        }
         if (changes[ENABLED_KEY]) {
           state.enabled = changes[ENABLED_KEY].newValue !== false;
         }
         if (changes[STORAGE_KEY]) {
           state.desiredSpeed = sanitizeSpeed(changes[STORAGE_KEY].newValue);
+          if (state.showKey === 'global') {
+            state.globalSpeed = state.desiredSpeed;
+          }
         }
         if (changes[STORAGE_KEY] || changes[ENABLED_KEY]) {
           const nextEffective = resolveEffectiveSpeed(state.enabled, state.desiredSpeed);
@@ -636,12 +751,19 @@
 
   // --- Initial Boot ---
   renderOverlay();
-  storageGet([STORAGE_KEY, LAST_SPEED_KEY, ENABLED_KEY], (res) => {
+  storageGet([STORAGE_KEY, LAST_SPEED_KEY, ENABLED_KEY, SHOW_SPEEDS_KEY], (res) => {
     if (res[LAST_SPEED_KEY] !== undefined) {
       state.lastNonDefaultSpeed = sanitizeSpeed(res[LAST_SPEED_KEY]);
     }
+    if (res[SHOW_SPEEDS_KEY] && typeof res[SHOW_SPEEDS_KEY] === 'object') {
+      state.showSpeeds = res[SHOW_SPEEDS_KEY];
+    }
     const enabled = res[ENABLED_KEY] !== false;
-    const initialSpeed = sanitizeSpeed(res[STORAGE_KEY]);
+    state.globalSpeed = sanitizeSpeed(res[STORAGE_KEY]);
+    const initialSpeed =
+      state.showKey !== 'global' && state.showSpeeds[state.showKey] !== undefined
+        ? state.showSpeeds[state.showKey]
+        : state.globalSpeed;
     setSpeed(initialSpeed, { persist: false, showToast: false, enabled });
     syncVideos();
   });

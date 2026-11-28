@@ -11,7 +11,7 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-name">Hotstar Speed+</span>
-        <span class="brand-host">hotstar.com · jiohotstar.com</span>
+        <span id="show-label" class="brand-host">hotstar.com · jiohotstar.com</span>
       </div>
       <button
         id="power-toggle"
@@ -30,10 +30,17 @@
         <span id="status-dot" class="status-dot" aria-hidden="true"></span>
         <span id="current-badge" class="readout-value">1x</span>
       </div>
-      <button id="quick-toggle" type="button" class="quick-toggle" title="Toggle between 1x and boosted speed">
-        1x ↔ 2x
-      </button>
+      <div class="readout-actions">
+        <button id="pip-btn" type="button" class="quick-toggle" title="Toggle Picture-in-Picture (P)">
+          PiP
+        </button>
+        <button id="quick-toggle" type="button" class="quick-toggle" title="Toggle between 1x and 2x">
+          1x ↔ 2x
+        </button>
+      </div>
     </section>
+
+    <p id="time-left" class="time-left"></p>
 
     <section class="presets" id="presets" role="group" aria-label="Playback speed presets"></section>
 
@@ -45,6 +52,14 @@
       <div class="shortcut-row">
         <span>Toggle 1x / saved</span>
         <span class="keys"><kbd>\</kbd></span>
+      </div>
+      <div class="shortcut-row">
+        <span>Picture-in-Picture</span>
+        <span class="keys"><kbd>P</kbd></span>
+      </div>
+      <div class="shortcut-row">
+        <span>Jump -5s / +30s</span>
+        <span class="keys"><kbd>Shift</kbd><kbd>←</kbd><kbd>→</kbd></span>
       </div>
     </footer>
 

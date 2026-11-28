@@ -12,10 +12,13 @@
     STORAGE_KEY,
     LAST_SPEED_KEY,
     ENABLED_KEY,
+    SHOW_SPEEDS_KEY,
     EPSILON,
     sanitizeSpeed,
     formatSpeed,
-    resolveEffectiveSpeed
+    resolveEffectiveSpeed,
+    extractShowKey,
+    formatTimeRemaining
   } = core;
 
   const presetsContainer = document.getElementById('presets');
@@ -23,11 +26,16 @@
   const statusDot = document.getElementById('status-dot');
   const powerToggle = document.getElementById('power-toggle');
   const quickToggle = document.getElementById('quick-toggle');
+  const pipBtn = document.getElementById('pip-btn');
+  const timeLeftEl = document.getElementById('time-left');
+  const showLabelEl = document.getElementById('show-label');
   const statusMsg = document.getElementById('status-msg');
   const buttons = new Map();
 
   let savedSpeed = DEFAULT_SPEED;
   let isEnabled = true;
+  let activeShowKey = 'global';
+  let activeVideoMeta = null;
 
   function isHotstarUrl(url) {
     if (!url || typeof url !== 'string') {
@@ -46,6 +54,14 @@
     }
   }
 
+  function formatShowLabel(showKey) {
+    if (!showKey || showKey === 'global') {
+      return 'hotstar.com · jiohotstar.com';
+    }
+    const slug = showKey.replace(/^show:/, '').replace(/-/g, ' ');
+    return `Show: ${slug}`;
+  }
+
   function render() {
     const effective = resolveEffectiveSpeed(isEnabled, savedSpeed);
     currentBadge.textContent = isEnabled ? formatSpeed(effective) : 'Off (1x)';
@@ -54,9 +70,20 @@
 
     powerToggle.setAttribute('aria-checked', String(isEnabled));
     presetsContainer.classList.toggle('disabled', !isEnabled);
+    showLabelEl.textContent = formatShowLabel(activeShowKey);
 
     const isTwoX = isEnabled && Math.abs(effective - 2) <= EPSILON;
     quickToggle.textContent = isTwoX ? 'Back to 1x' : '1x ↔ 2x';
+
+    if (activeVideoMeta && activeVideoMeta.duration > 0) {
+      timeLeftEl.textContent = formatTimeRemaining(
+        activeVideoMeta.currentTime,
+        activeVideoMeta.duration,
+        effective
+      );
+    } else {
+      timeLeftEl.textContent = '';
+    }
 
     for (const [preset, btn] of buttons.entries()) {
       const isActive = isEnabled && Math.abs(savedSpeed - preset) <= EPSILON;
@@ -185,10 +212,19 @@
     statusMsg.textContent = '';
 
     try {
-      chrome.storage.local.set(payload, () => {
-        if (chrome.runtime?.lastError) {
-          statusMsg.textContent = `Could not save speed: ${chrome.runtime.lastError.message}`;
+      chrome.storage.local.get([SHOW_SPEEDS_KEY], (res) => {
+        if (!chrome.runtime?.lastError && activeShowKey !== 'global') {
+          const map = res?.[SHOW_SPEEDS_KEY] && typeof res[SHOW_SPEEDS_KEY] === 'object'
+            ? { ...res[SHOW_SPEEDS_KEY] }
+            : {};
+          map[activeShowKey] = savedSpeed;
+          payload[SHOW_SPEEDS_KEY] = map;
         }
+        chrome.storage.local.set(payload, () => {
+          if (chrome.runtime?.lastError) {
+            statusMsg.textContent = `Could not save speed: ${chrome.runtime.lastError.message}`;
+          }
+        });
       });
     } catch (err) {
       statusMsg.textContent = 'Storage unavailable.';
@@ -196,6 +232,37 @@
     }
 
     pushToActiveTab(savedSpeed, isEnabled);
+  }
+
+  function fetchActiveTabStatus() {
+    if (!chrome?.tabs?.query) {
+      return;
+    }
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (chrome.runtime?.lastError || !tabs || !tabs[0]) {
+        return;
+      }
+      const tab = tabs[0];
+      if (!isHotstarUrl(tab.url)) {
+        return;
+      }
+      activeShowKey = extractShowKey(tab.url);
+      render();
+
+      chrome.tabs.sendMessage(tab.id, { type: 'HS_GET_STATUS' }, (res) => {
+        if (chrome.runtime?.lastError || !res || !res.ok) {
+          return;
+        }
+        activeVideoMeta = {
+          currentTime: res.currentTime,
+          duration: res.duration
+        };
+        if (res.showKey) {
+          activeShowKey = res.showKey;
+        }
+        render();
+      });
+    });
   }
 
   for (const preset of SPEED_PRESETS) {
@@ -219,15 +286,39 @@
     persistState(next, true);
   });
 
+  pipBtn.addEventListener('click', () => {
+    if (!chrome?.tabs?.query) {
+      return;
+    }
+    statusMsg.textContent = '';
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (chrome.runtime?.lastError || !tabs || !tabs[0] || !isHotstarUrl(tabs[0].url)) {
+        statusMsg.textContent = 'Open a Hotstar video tab to use PiP.';
+        return;
+      }
+      chrome.tabs.sendMessage(tabs[0].id, { type: 'HS_TOGGLE_PIP' }, (res) => {
+        if (chrome.runtime?.lastError || !res?.ok) {
+          statusMsg.textContent = 'PiP unavailable on this stream (refresh tab if needed).';
+        }
+      });
+    });
+  });
+
   render();
+  fetchActiveTabStatus();
 
   try {
-    chrome.storage.local.get([STORAGE_KEY, ENABLED_KEY], (res) => {
+    chrome.storage.local.get([STORAGE_KEY, ENABLED_KEY, SHOW_SPEEDS_KEY], (res) => {
       if (chrome.runtime?.lastError) {
         statusMsg.textContent = `Could not load saved speed: ${chrome.runtime.lastError.message}`;
         return;
       }
-      savedSpeed = sanitizeSpeed(res?.[STORAGE_KEY]);
+      const showMap = res?.[SHOW_SPEEDS_KEY];
+      if (activeShowKey !== 'global' && showMap && showMap[activeShowKey] !== undefined) {
+        savedSpeed = sanitizeSpeed(showMap[activeShowKey]);
+      } else {
+        savedSpeed = sanitizeSpeed(res?.[STORAGE_KEY]);
+      }
       isEnabled = res?.[ENABLED_KEY] !== false;
       render();
     });

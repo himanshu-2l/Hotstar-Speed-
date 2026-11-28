@@ -1,83 +1,52 @@
-# Hotstar Playback Speed Controller — Plan & CEO Review
+# Hotstar Speed+ v1.1 — Deep Plan & CEO Review
 
-**Mode:** Selective Expansion (approved)
-**Target:** Chromium Manifest V3 (Chrome / Edge / Brave) on `*.hotstar.com` and `*.jiohotstar.com`
-**Presets:** `1x`, `1.25x`, `1.5x`, `1.7x`, `2.0x`
+**Mode:** Selective Expansion (Karpathy-scoped: minimum code, zero fragile DOM hacks)
+**Target:** `*.hotstar.com` & `*.jiohotstar.com` (Chrome/Edge/Brave MV3)
 
 ---
 
-## Step 0: Scope & Premise
+## Step 0: Premise & Scope
 
 ### 0A. Premise Challenge
-- **Real problem:** Hotstar / JioHotstar's web player has no playback speed control, forcing viewers of long-form episodic content (e.g., *Bigg Boss*, *Roadies*) to watch at `1x`.
-- **Direct solution:** Control the underlying HTML5 `<video>.playbackRate` directly from an isolated MV3 content script + Shadow DOM player overlay + toolbar popup, persisted in `chrome.storage.local`.
+- **Problem:** Watching long reality episodes (*Bigg Boss*, *Roadies*) still has friction around:
+  1. Switching between shows (`1.7x` for *Bigg Boss*) and movies (`1.0x`) manually.
+  2. Hotstar hiding/disabling Picture-in-Picture (`disablePictureInPicture`).
+  3. Hotstar's `±10s` arrow keys being too coarse for 30s promo/sponsor skips or 5s missed-dialogue rewinds.
+  4. Not knowing how much actual watch time you save at `1.5x` / `1.7x` / `2.0x`.
+- **Deferrals (Intentionally Out of Scope):**
+  - *Screenshot capture* — Widevine DRM blanks `<canvas>.drawImage(video)`.
+  - *Web Audio EQ/Compressor* — `createMediaElementSource` is frequently blocked/muted on EME streams.
+  - *Ad-badge DOM scraping* — Fragile across Hotstar UI deploys.
 
-### 0B. Existing Leverage
-- Greenfield workspace (`hotstar player extension`).
-- Platform primitives: `HTMLMediaElement.playbackRate` (Chromium preserves pitch automatically via `preservesPitch = true`), Shadow DOM for CSS isolation, `MutationObserver` + media events for SPA/player resilience, `chrome.storage.local` + `onChanged` for cross-tab/popup sync without needing a background service worker.
-- Zero runtime npm dependencies, zero build step — loads directly as an unpacked extension.
-
-### 0C. 12-Month Trajectory
-```text
-CURRENT STATE                     THIS PLAN                              12-MONTH IDEAL
-Stuck at 1x on Hotstar/JioHotstar -> MV3 extension with 1x/1.25x/1.5x/   -> Seamless native-feeling speed +
-(no speed UI, resets on swap)       1.7x/2.0x pill, hotkeys, popup,         per-show memory + ad-aware rate
-                                    episode persistence & fullscreen fix     switching
-```
-
-### 0D/0G. Accepted Scope vs Deferred
-| Item | Status | Notes |
-|---|---|---|
-| Speed presets `1x`, `1.25x`, `1.5x`, `1.7x`, `2.0x` | **ACCEPTED** | Exact requested speeds |
-| Persistent speed across episodes & tabs | **ACCEPTED** | `chrome.storage.local` + `onChanged` |
-| Shadow-DOM floating pill (auto-hides, fullscreen-safe) | **ACCEPTED** | Reparents on `fullscreenchange` |
-| Keyboard shortcuts (`[`, `]`, `\`) | **ACCEPTED** | Ignored inside inputs/modifiers |
-| Toolbar popup UI | **ACCEPTED** | Quick preset grid + shortcut legend |
-| Ad-aware speed reset / custom 0.5x–4x slider | **DEFERRED** | Can be added later without breaking core |
-
----
-
-## Architecture & Data Flow
+### 0B. Architecture & Data Flow
 
 ```text
-  [Popup UI]  ----(writes playbackSpeed)---->  [chrome.storage.local]
-                                                        |
-                                            (onChanged / initial load)
-                                                        v
-  [Hotkeys / Pill UI] ---> [Content Script] ---> [speed-core.js]
-                                |                       |
-                     (MutationObserver +          (validate & clamp
-                      media/fullscreen             [0.25..4.0],
-                      event listeners)             guard feedback loop)
-                                |                       |
-                                v                       v
-                        [Active <video>] <---- video.playbackRate = speed
+[URL / SPA Navigation] --> extractShowKey(href) --> showKey ("show:bigg-boss" | "global")
+                                                          |
+[chrome.storage.local] <--- { showSpeeds, playbackSpeed, speedEnabled }
+        |
+        +--> [content.js] ---> PiP (P), Seek -5s/+30s (Shift+Arrow), HS_GET_STATUS
+        |
+        +--> [page-hook.js (MAIN)] ---> HTMLMediaElement.prototype lock
+        |
+        +--> [popup.js] ---> Displays time-left-at-speed + PiP button + 1x/2x + Power toggle
 ```
 
 ### Failure Modes & Mitigations
 | Failure Mode | Trigger | Mitigation |
 |---|---|---|
-| Player resets speed to `1x` | Ad transition, quality switch, next episode | Re-apply on `playing`, `loadedmetadata`, `ratechange` (with epsilon guard), plus lightweight fallback check |
-| Overlay disappears in fullscreen | Hotstar calls `container.requestFullscreen()` | `fullscreenchange` listener moves host into `document.fullscreenElement` |
-| Click on speed pill pauses video | Event bubbles to Hotstar player click handler | `stopPropagation()` on `click`, `dblclick`, `mousedown`, `pointerdown` |
-| Shortcuts trigger while searching | User types `[`, `]`, `\` in search box | Ignore when `target` is `INPUT`, `TEXTAREA`, `SELECT`, or `isContentEditable` |
-| Preview thumbnails get overlay | Hover preview `<video>` on browse page | Only attach overlay to main player video (`width >= 300 && height >= 160` or fullscreen) |
-| Corrupted storage value | Manual edit or invalid state | `sanitizeSpeed()` validates finite number in `[0.25, 4.0]`, falls back to `1` |
-| `chrome.storage` failure | Quota/context invalidated on extension reload | Catch storage errors, log warning, keep working with in-memory speed |
-
-### Security & Permissions
-- `permissions`: `["storage"]` only (least privilege — no `tabs`, no `scripting`, no `cookies`, no network calls).
-- Content scripts restricted strictly to `https://*.hotstar.com/*` and `https://*.jiohotstar.com/*`.
-- No `innerHTML` with dynamic data, no `eval`.
+| PiP blocked by browser/DRM | `requestPictureInPicture()` rejects | Catch error, show non-intrusive toast `PiP unavailable`, never crash |
+| Live stream seek crash | `video.duration` is `Infinity` or `NaN` | `computeSeekTime` returns `null` when duration isn't finite; no-op safely |
+| SPA show change missed | Hotstar uses `history.pushState` | Track `lastHref` inside `syncVideos` + `popstate` listener to reload show speed |
+| Unparseable URL | `new URL()` throws | `extractShowKey` catches and returns `'global'` |
 
 ---
 
-## Verification Criteria
-1. **Automated Unit + Simulated DOM Tests (`node --test`)**:
-   - `sanitizeSpeed` handles valid presets, `NaN`, `null`, `undefined`, strings, out-of-range numbers.
-   - `stepSpeed` steps cleanly up/down through `[1, 1.25, 1.5, 1.7, 2]` and clamps at ends.
-   - `toggleResetSpeed` toggles between `1` and last non-1x speed.
-   - `isEditableTarget` blocks shortcuts on `input`, `textarea`, `select`, and `contentEditable`.
-   - `applySpeedToVideo` enforces `playbackRate` without infinite `ratechange` loop, preserves pitch (`preservesPitch = true`), and re-applies when player resets rate to `1`.
-   - `manifest.json` JSON validity, MV3 schema fields, and required assets exist on disk.
-2. **Manual Browser Smoke Test**: Load unpacked in `chrome://extensions` and verify on `hotstar.com` / `jiohotstar.com` in normal + fullscreen mode.
+## Reusable Implementation Prompt
+
+> Extend Hotstar Speed+ (MV3, vanilla JS, zero external dependencies, matte obsidian `#0b0b0d` + `#f3f3ef` + `#e5a00d` UI) with four high-reliability features:
+> 1. **Per-show speed memory:** Extract show slug from `/shows/<slug>` URLs (`extractShowKey`), store per-show speeds in `chrome.storage.local` (`showSpeeds`), and re-resolve speed on SPA route changes (`popstate` + `syncVideos`).
+> 2. **Picture-in-Picture unlock (`P` key + popup button):** Clear `disablePictureInPicture`, toggle `requestPictureInPicture` / `exitPictureInPicture`, and surface errors via HUD toast.
+> 3. **Quick-jump seek (`Shift+ArrowLeft` = `-5s`, `Shift+ArrowRight` = `+30s`):** Clamp strictly to `[0, duration]` and skip safely when duration is non-finite.
+> 4. **Time-remaining-at-speed readout:** Query active tab video `{ currentTime, duration }` via `HS_GET_STATUS` and display `Xm left → Ym at Zx` in the popup.
+> Keep pure logic in `src/speed-core.js` and cover every new helper and edge case with `node --test`.

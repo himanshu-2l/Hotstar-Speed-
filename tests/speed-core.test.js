@@ -64,6 +64,37 @@ test('resolveEffectiveSpeed returns 1x when disabled and sanitized speed when en
   assert.equal(core.resolveEffectiveSpeed(undefined, 1.5), 1.5);
 });
 
+test('extractShowKey parses show slugs and falls back to global', () => {
+  assert.equal(
+    core.extractShowKey('https://www.hotstar.com/in/shows/bigg-boss/14545/watch'),
+    'show:bigg-boss'
+  );
+  assert.equal(
+    core.extractShowKey('https://www.jiohotstar.com/in/shows/mtv-roadies/1234'),
+    'show:mtv-roadies'
+  );
+  assert.equal(core.extractShowKey('https://www.hotstar.com/in/movies/some-movie/123'), 'global');
+  assert.equal(core.extractShowKey('not-a-url'), 'global');
+  assert.equal(core.extractShowKey(null), 'global');
+});
+
+test('computeSeekTime clamps to [0, duration] and rejects non-finite streams', () => {
+  assert.equal(core.computeSeekTime(100, 3600, 30), 130);
+  assert.equal(core.computeSeekTime(3590, 3600, 30), 3600);
+  assert.equal(core.computeSeekTime(2, 3600, -5), 0);
+  assert.equal(core.computeSeekTime(10, Infinity, 30), null);
+  assert.equal(core.computeSeekTime(NaN, 100, 30), null);
+  assert.equal(core.computeSeekTime(10, 0, 30), null);
+});
+
+test('formatTimeRemaining computes adjusted remaining watch time', () => {
+  assert.equal(core.formatTimeRemaining(0, 3600, 1), '1h 0m left');
+  assert.equal(core.formatTimeRemaining(0, 3600, 2), '1h 0m left → 30m at 2.0x');
+  assert.equal(core.formatTimeRemaining(600, 3600, 1.5), '50m left → 33m at 1.5x');
+  assert.equal(core.formatTimeRemaining(10, Infinity, 1.5), '');
+  assert.equal(core.formatTimeRemaining(3600, 3600, 1.5), '');
+});
+
 test('isEditableTarget blocks shortcuts inside form inputs and contenteditable', () => {
   assert.equal(core.isEditableTarget({ tagName: 'INPUT' }), true);
   assert.equal(core.isEditableTarget({ tagName: 'textarea' }), true);
