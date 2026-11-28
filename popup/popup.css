@@ -125,6 +125,38 @@ body {
   display: none;
 }
 
+.adblock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.adblock-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.adblock-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.adblock-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.adblock-count.active {
+  color: var(--amber);
+}
+
 .status-dot {
   width: 7px;
   height: 7px;

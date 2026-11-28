@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hotstar Speed+",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Add playback speed controls (1x, 1.25x, 1.5x, 1.7x, 2.0x), keyboard shortcuts, and persistent speed to Hotstar & JioHotstar.",
   "permissions": [
     "storage",

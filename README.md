@@ -21,14 +21,21 @@ Hotstar and JioHotstar's web media player doesn't include a built-in playback sp
 ## Features
 
 - **Exact Speed Presets:** One-click switching between `1x`, `1.25x`, `1.5x`, `1.7x`, and `2.0x`.
-- **Floating Player Overlay (Shadow DOM):** Subtle top-right pill that auto-hides after mouse inactivity, isolates pointer events (won't pause playback on click), and stays visible in fullscreen.
+- **Zero-Stall Ad Blocker (Toggleable):**
+  - Strips `intervention_data` and `ad_breaks` from Hotstar/JioHotstar player API payloads before ads schedule.
+  - Stubs external VAST/DoubleClick ad tags with instant empty `<VAST version="3.0"/>` responses so the player never hangs on a loading spinner.
+  - DOM Ad-Guard auto-clicks `Skip Ad`, mutes SSAI/live ad pods (restoring your audio afterward), and fast-forwards client-side ad breaks.
+- **Per-Show Speed Memory:** Automatically remembers distinct speeds per show (e.g. *Bigg Boss* at `1.7x`, movies at `1.0x`) across SPA navigation.
+- **Picture-in-Picture Unlock (`P`):** Clears `disablePictureInPicture` restrictions so you can watch in a floating mini-window.
+- **Time-Remaining Readout:** Live popup indicator showing adjusted remaining watch time (`50m left → 33m at 1.5x`).
+- **Floating Player Overlay (Shadow DOM):** Matte obsidian HUD in the top-right corner that auto-hides when idle and stays visible in fullscreen.
 - **Persistent Across Episodes & Resets:** Hooks `HTMLMediaElement.prototype.playbackRate` & `defaultPlaybackRate` in the page's `MAIN` world (`document_start`) to prevent player scripts from resetting your speed back to `1x`.
-- **Shadow DOM & Multi-Frame Support:** Discovers `<video>` elements inside open Shadow DOMs and iframes (`all_frames: true`).
 - **Keyboard Shortcuts:**
-  - `]` — Step speed up (`1x → 1.25x → 1.5x → 1.7x → 2.0x`)
-  - `[` — Step speed down
+  - `]` / `[` — Step speed up or down (`1x → 1.25x → 1.5x → 1.7x → 2.0x`)
   - `\` — Toggle between `1x` and your last selected speed
-- **Toolbar Popup:** Quick speed switcher synced across tabs via `chrome.storage.local`, with instant push to active Hotstar tabs.
+  - `P` — Toggle Picture-in-Picture
+  - `Shift + ←` / `Shift + →` — Jump `-5s` / `+30s`
+- **Toolbar Popup:** Quick `1x ↔ 2x` switch, `Power` & `Ad Blocker` toggles, live blocked counter, and `chrome.storage.local` sync across tabs.
 
 ---
 

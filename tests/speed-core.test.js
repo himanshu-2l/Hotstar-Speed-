@@ -205,6 +205,154 @@ test('page-hook.js blocks Hotstar player resets while honoring targetSpeed', () 
   assert.equal(fakeVideo.defaultPlaybackRate, 1);
 });
 
+test('detectAdState avoids false positives on Skip Intro / Roadies and detects real ad UI', () => {
+  const cleanDoc = {
+    querySelector: () => null,
+    querySelectorAll: (sel) =>
+      sel === 'button' ? [{ textContent: 'Skip Intro' }, { textContent: 'Roadies Episode 4' }] : []
+  };
+  assert.deepEqual(core.detectAdState(cleanDoc, null), {
+    inAd: false,
+    skipButton: null,
+    adVideo: null
+  });
+
+  const skipBtn = { textContent: 'Skip Ad' };
+  const adVid = { id: 'csai-ad' };
+  const adDoc = {
+    querySelector: (sel) => {
+      if (sel === '[data-testid="ad-skip-button"]') return null;
+      if (sel === '[data-testid*="skip-ad" i]') return null;
+      if (sel === '[data-testid^="ad-media"] video') return adVid;
+      if (sel.includes('[data-testid^="ad-media"]')) return { id: 'ad-container' };
+      return null;
+    },
+    querySelectorAll: (sel) => (sel === 'button' ? [skipBtn] : [])
+  };
+  assert.deepEqual(core.detectAdState(adDoc, null), {
+    inAd: true,
+    skipButton: skipBtn,
+    adVideo: adVid
+  });
+});
+
+test('page-hook.js prunes Hotstar ad payloads, stubs VAST, bypasses DRM/media, and respects toggle', async () => {
+  const vm = require('node:vm');
+
+  class FakeResponse {
+    constructor(body, init = {}) {
+      this._body = body;
+      this.status = init.status ?? 200;
+      this.statusText = init.statusText ?? 'OK';
+      this.ok = this.status >= 200 && this.status < 300;
+      this.headers = init.headers instanceof Map
+        ? init.headers
+        : new Map(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+    }
+    clone() {
+      return new FakeResponse(this._body, {
+        status: this.status,
+        statusText: this.statusText,
+        headers: this.headers
+      });
+    }
+    async text() {
+      return typeof this._body === 'string' ? this._body : JSON.stringify(this._body);
+    }
+  }
+
+  let fetchCalls = 0;
+  let blockedEvents = 0;
+  const drmResponse = new FakeResponse('binary-drm-payload', {
+    status: 200,
+    headers: { 'content-type': 'application/octet-stream' }
+  });
+
+  const fakeDoc = {
+    documentElement: { dataset: { hsAdBlock: '1' } },
+    querySelectorAll: () => [],
+    addEventListener: () => {}
+  };
+
+  const sandbox = {
+    Response: FakeResponse,
+    CustomEvent: function (type, opts) {
+      this.type = type;
+      this.detail = opts?.detail;
+    },
+    document: fakeDoc,
+    window: {
+      addEventListener: () => {},
+      dispatchEvent: (evt) => {
+        if (evt.type === 'hs-ad-blocked') {
+          blockedEvents += Number(evt.detail || 0);
+        }
+      },
+      fetch: async (url) => {
+        fetchCalls += 1;
+        if (url.includes('/drm/widevine')) {
+          return drmResponse;
+        }
+        return new FakeResponse(
+          JSON.stringify({
+            success: {
+              page: {
+                spaces: {
+                  player: {
+                    widget_wrappers: [
+                      {
+                        widget: {
+                          data: {
+                            playback_url: 'https://cdn.hotstar.com/ep1.m3u8',
+                            intervention_data: { midrolls: [{ offset: 300 }] },
+                            ad_breaks: [{ id: 'break-1' }]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+    },
+    globalThis: {}
+  };
+  sandbox.globalThis = sandbox;
+
+  const hookCode = fs.readFileSync(path.join(ROOT, 'src/page-hook.js'), 'utf8');
+  vm.runInNewContext(hookCode, sandbox);
+
+  // 1. Hotstar JSON payload pruning
+  const apiRes = await sandbox.window.fetch('https://www.hotstar.com/api/v2/watch');
+  const prunedJson = JSON.parse(await apiRes.text());
+  const widgetData = prunedJson.success.page.spaces.player.widget_wrappers[0].widget.data;
+  assert.equal(widgetData.playback_url, 'https://cdn.hotstar.com/ep1.m3u8');
+  assert.equal(widgetData.intervention_data, undefined);
+  assert.deepEqual(widgetData.ad_breaks, []);
+  assert.ok(blockedEvents >= 2);
+
+  // 2. VAST tag stubbing without hitting network
+  const callsBeforeVast = fetchCalls;
+  const vastRes = await sandbox.window.fetch('https://pubads.g.doubleclick.net/gampad/ads?sz=640x480');
+  assert.equal(fetchCalls, callsBeforeVast);
+  assert.equal(vastRes.status, 200);
+  assert.equal(await vastRes.text(), '<VAST version="3.0"/>');
+
+  // 3. Binary DRM/media bypass returns original Response instance untouched
+  const passedDrm = await sandbox.window.fetch('https://www.hotstar.com/drm/widevine');
+  assert.equal(passedDrm, drmResponse);
+
+  // 4. Disabling Ad Block passes Hotstar payload untouched
+  fakeDoc.documentElement.dataset.hsAdBlock = '0';
+  const unprunedRes = await sandbox.window.fetch('https://www.hotstar.com/api/v2/watch');
+  const unprunedJson = JSON.parse(await unprunedRes.text());
+  assert.ok(unprunedJson.success.page.spaces.player.widget_wrappers[0].widget.data.intervention_data);
+});
+
 test('isMainPlayerVideo filters tiny hover previews and accepts fullscreen/main videos', () => {
   const previewVideo = {
     getBoundingClientRect: () => ({ width: 200, height: 112 })

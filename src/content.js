@@ -19,6 +19,8 @@
     LAST_SPEED_KEY,
     ENABLED_KEY,
     SHOW_SPEEDS_KEY,
+    AD_BLOCK_KEY,
+    ADS_BLOCKED_KEY,
     EPSILON,
     sanitizeSpeed,
     formatSpeed,
@@ -27,6 +29,7 @@
     resolveEffectiveSpeed,
     extractShowKey,
     computeSeekTime,
+    detectAdState,
     isEditableTarget,
     applySpeedToVideo,
     findAllVideos,
@@ -38,6 +41,10 @@
     desiredSpeed: DEFAULT_SPEED,
     globalSpeed: DEFAULT_SPEED,
     enabled: true,
+    adBlockEnabled: true,
+    adsBlockedCount: 0,
+    inAd: false,
+    preAdMuted: false,
     lastNonDefaultSpeed: 1.5,
     showKey: extractShowKey(location.href),
     showSpeeds: {},
@@ -50,6 +57,7 @@
   const trackedVideos = new WeakSet();
   let hideTimer = null;
   let toastTimer = null;
+  let adsPersistTimer = null;
   let syncRaf = null;
   let resizeObserver = null;
 
@@ -376,7 +384,101 @@
     host.style.left = 'auto';
   }
 
-  // --- Video Binding & Speed Enforcement ---
+  // --- Video Binding, Speed Enforcement & Ad-Guard ---
+
+  const cosmeticStyle = document.createElement('style');
+  cosmeticStyle.id = 'hs-adblock-cosmetic';
+  cosmeticStyle.textContent = `
+    [data-testid="ad-banner"],
+    [data-testid*="companion-ad"] {
+      display: none !important;
+    }
+  `;
+
+  function syncAdBlockState(enabled) {
+    state.adBlockEnabled = enabled !== false;
+    try {
+      if (document.documentElement) {
+        document.documentElement.dataset.hsAdBlock = state.adBlockEnabled ? '1' : '0';
+      }
+      const head = document.head || document.documentElement;
+      if (state.adBlockEnabled && head && !cosmeticStyle.isConnected) {
+        head.appendChild(cosmeticStyle);
+      } else if (!state.adBlockEnabled && cosmeticStyle.isConnected) {
+        cosmeticStyle.remove();
+      }
+    } catch (_err) {
+      // Ignore
+    }
+  }
+
+  function recordAdsBlocked(delta) {
+    const inc = Math.max(0, Math.floor(Number(delta) || 0));
+    if (inc <= 0) {
+      return;
+    }
+    state.adsBlockedCount += inc;
+    if (adsPersistTimer) {
+      clearTimeout(adsPersistTimer);
+    }
+    adsPersistTimer = setTimeout(() => {
+      adsPersistTimer = null;
+      storageSet({ [ADS_BLOCKED_KEY]: state.adsBlockedCount });
+    }, 400);
+  }
+
+  function runAdGuard(videos) {
+    const { inAd, skipButton, adVideo } = detectAdState(document, state.activeVideo);
+    const targetVideo = adVideo || state.activeVideo || videos[0] || null;
+
+    if (!state.adBlockEnabled || !inAd) {
+      if (state.inAd) {
+        state.inAd = false;
+        for (const v of videos) {
+          if (v.dataset?.hsIsAd === '1') {
+            delete v.dataset.hsIsAd;
+          }
+        }
+        if (targetVideo) {
+          targetVideo.muted = state.preAdMuted;
+          applySpeedToVideo(targetVideo, state.speed);
+        }
+        syncMainWorldHook(state.speed);
+      }
+      return;
+    }
+
+    if (skipButton && typeof skipButton.click === 'function') {
+      skipButton.click();
+      recordAdsBlocked(1);
+      flashToast('Ad skipped');
+    }
+
+    if (!state.inAd) {
+      state.inAd = true;
+      state.preAdMuted = Boolean(targetVideo?.muted);
+      recordAdsBlocked(1);
+      flashToast('Ad muted');
+    }
+
+    if (targetVideo && !targetVideo.muted) {
+      targetVideo.muted = true;
+    }
+
+    if (adVideo) {
+      if (adVideo.dataset) {
+        adVideo.dataset.hsIsAd = '1';
+      }
+      adVideo.muted = true;
+      if (Math.abs(adVideo.playbackRate - 16) > 0.5) {
+        try {
+          adVideo.playbackRate = 16;
+        } catch (_err) {
+          // Ignore browser max rate limit
+        }
+      }
+    }
+  }
 
   function syncMainWorldHook(speed) {
     try {
@@ -396,6 +498,9 @@
     trackedVideos.add(video);
 
     const enforce = () => {
+      if (video.dataset?.hsIsAd === '1') {
+        return;
+      }
       if (applySpeedToVideo(video, state.speed)) {
         syncMainWorldHook(state.speed);
       }
@@ -406,13 +511,13 @@
     }
 
     video.addEventListener('timeupdate', () => {
-      if (Math.abs(video.playbackRate - state.speed) > EPSILON) {
+      if (video.dataset?.hsIsAd !== '1' && Math.abs(video.playbackRate - state.speed) > EPSILON) {
         enforce();
       }
     });
 
     video.addEventListener('ratechange', () => {
-      if (Math.abs(video.playbackRate - state.speed) > EPSILON) {
+      if (video.dataset?.hsIsAd !== '1' && Math.abs(video.playbackRate - state.speed) > EPSILON) {
         enforce();
       }
     });
@@ -458,9 +563,12 @@
     syncRaf = null;
     checkShowRouteChange();
     const videos = findAllVideos(document);
+    runAdGuard(videos);
     for (const video of videos) {
       bindVideo(video);
-      applySpeedToVideo(video, state.speed);
+      if (video.dataset?.hsIsAd !== '1') {
+        applySpeedToVideo(video, state.speed);
+      }
     }
     syncMainWorldHook(state.speed);
 
@@ -671,13 +779,20 @@
       return;
     }
     const videos = findAllVideos(document);
+    runAdGuard(videos);
     for (const video of videos) {
       bindVideo(video);
-      if (applySpeedToVideo(video, state.speed)) {
+      if (video.dataset?.hsIsAd !== '1' && applySpeedToVideo(video, state.speed)) {
         syncMainWorldHook(state.speed);
       }
     }
   }, 500);
+
+  window.addEventListener('hs-ad-blocked', (e) => {
+    if (state.adBlockEnabled) {
+      recordAdsBlocked(Number(e?.detail) || 1);
+    }
+  });
 
   // Direct message listener from toolbar popup for instant feedback
   try {
@@ -693,6 +808,10 @@
             enabled: msg.enabled !== undefined ? msg.enabled : state.enabled
           });
           sendResponse?.({ ok: true, speed: state.speed });
+        } else if (msg.type === 'HS_SET_ADBLOCK') {
+          syncAdBlockState(msg.enabled);
+          runAdGuard(findAllVideos(document));
+          sendResponse?.({ ok: true, adBlockEnabled: state.adBlockEnabled });
         } else if (msg.type === 'HS_TOGGLE_PIP') {
           togglePictureInPicture().then((result) => sendResponse?.(result));
           return true;
@@ -726,6 +845,13 @@
         if (changes[SHOW_SPEEDS_KEY] && changes[SHOW_SPEEDS_KEY].newValue) {
           state.showSpeeds = changes[SHOW_SPEEDS_KEY].newValue;
         }
+        if (changes[AD_BLOCK_KEY]) {
+          syncAdBlockState(changes[AD_BLOCK_KEY].newValue);
+          runAdGuard(findAllVideos(document));
+        }
+        if (changes[ADS_BLOCKED_KEY] && typeof changes[ADS_BLOCKED_KEY].newValue === 'number') {
+          state.adsBlockedCount = Math.max(state.adsBlockedCount, changes[ADS_BLOCKED_KEY].newValue);
+        }
         if (changes[ENABLED_KEY]) {
           state.enabled = changes[ENABLED_KEY].newValue !== false;
         }
@@ -751,13 +877,18 @@
 
   // --- Initial Boot ---
   renderOverlay();
-  storageGet([STORAGE_KEY, LAST_SPEED_KEY, ENABLED_KEY, SHOW_SPEEDS_KEY], (res) => {
+  syncAdBlockState(true);
+  storageGet([STORAGE_KEY, LAST_SPEED_KEY, ENABLED_KEY, SHOW_SPEEDS_KEY, AD_BLOCK_KEY, ADS_BLOCKED_KEY], (res) => {
     if (res[LAST_SPEED_KEY] !== undefined) {
       state.lastNonDefaultSpeed = sanitizeSpeed(res[LAST_SPEED_KEY]);
     }
     if (res[SHOW_SPEEDS_KEY] && typeof res[SHOW_SPEEDS_KEY] === 'object') {
       state.showSpeeds = res[SHOW_SPEEDS_KEY];
     }
+    if (typeof res[ADS_BLOCKED_KEY] === 'number' && Number.isFinite(res[ADS_BLOCKED_KEY])) {
+      state.adsBlockedCount = Math.max(0, Math.floor(res[ADS_BLOCKED_KEY]));
+    }
+    syncAdBlockState(res[AD_BLOCK_KEY] !== false);
     const enabled = res[ENABLED_KEY] !== false;
     state.globalSpeed = sanitizeSpeed(res[STORAGE_KEY]);
     const initialSpeed =

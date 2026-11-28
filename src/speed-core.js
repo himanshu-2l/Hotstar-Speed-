@@ -15,6 +15,8 @@
   const LAST_SPEED_KEY = 'lastNonDefaultSpeed';
   const ENABLED_KEY = 'speedEnabled';
   const SHOW_SPEEDS_KEY = 'showSpeeds';
+  const AD_BLOCK_KEY = 'adBlockEnabled';
+  const ADS_BLOCKED_KEY = 'adsBlockedCount';
   const EPSILON = 0.001;
 
   /**
@@ -252,6 +254,46 @@
     return `${fmtSec(rawLeft)} left → ${fmtSec(adjustedLeft)} at ${formatSpeed(cleanSpeed)}`;
   }
 
+  /**
+   * Detect active ad UI or Skip Ad controls on Hotstar/JioHotstar without false positives.
+   */
+  function detectAdState(doc, activeVideo) {
+    if (!doc || typeof doc.querySelector !== 'function') {
+      return { inAd: false, skipButton: null, adVideo: null };
+    }
+
+    let skipButton =
+      doc.querySelector('[data-testid="ad-skip-button"]') ||
+      doc.querySelector('[data-testid*="skip-ad" i]') ||
+      null;
+
+    if (!skipButton && typeof doc.querySelectorAll === 'function') {
+      const buttons = doc.querySelectorAll('button');
+      for (let i = 0; i < buttons.length; i++) {
+        const label = (buttons[i].textContent || '').trim();
+        if (/^skip\s+ads?$/i.test(label)) {
+          skipButton = buttons[i];
+          break;
+        }
+      }
+    }
+
+    const adContainer = doc.querySelector(
+      '[data-testid^="ad-media"], [data-testid="ad-container"], [data-testid="ad-countdown"], [aria-label="Advertisement"]'
+    );
+    const adVideo =
+      doc.querySelector('[data-testid^="ad-media"] video') ||
+      (activeVideo && typeof activeVideo.closest === 'function' && activeVideo.closest('[data-testid^="ad-media"]')
+        ? activeVideo
+        : null);
+
+    return {
+      inAd: Boolean(adContainer || adVideo || skipButton),
+      skipButton,
+      adVideo
+    };
+  }
+
   return {
     SPEED_PRESETS,
     DEFAULT_SPEED,
@@ -261,6 +303,8 @@
     LAST_SPEED_KEY,
     ENABLED_KEY,
     SHOW_SPEEDS_KEY,
+    AD_BLOCK_KEY,
+    ADS_BLOCKED_KEY,
     EPSILON,
     sanitizeSpeed,
     formatSpeed,
@@ -270,6 +314,7 @@
     extractShowKey,
     computeSeekTime,
     formatTimeRemaining,
+    detectAdState,
     isEditableTarget,
     applySpeedToVideo,
     findAllVideos,
